@@ -15,3 +15,8 @@ Inspect `docs/STATUS.md` and `agents/manifest.json` before designing new compone
 - Install only appropriate verified tools/skills/MCP servers after explicit owner approval.
 - Implement genuine tested milestones, not stubbed functions or speculative passing tests.
 - Preserve attribution: Vatsal Shah.
+
+
+Track work in JIRA project `OSC` only. Do not use ClickUp. OpenSSF Gold needs a second unrelated contributor and two-person review. Request review from `vatsalshah-ai` and `vatsalshah12`. Do not claim Gold.
+
+Every terminal command must finish within 1-2 minutes. Split longer work. Stop a hung command at 2 minutes.
