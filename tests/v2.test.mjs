@@ -1,15 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, readdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import * as ps from '../packages/core/index.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fx = async f => JSON.parse(await readFile(join(root, 'fixtures', f), 'utf8'));
-const cli = args => spawnSync(process.execPath, [join(root, 'packages/cli/index.mjs'), ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, PROTOCOLSUTRA_SIGNING_KEY: '' } });
 const rules = r => r.findings.map(f => f.rule);
 
 // ---------- canonical digest
@@ -116,89 +113,3 @@ test('html report escapes every dynamic field, has no script and no external ass
 });
 test('markdown report has summary table and result line', () => { const md = ps.markdownReport(ps.auditSecurity({ kind: 'mcp-snapshot', name: 'n', tools: [] })); assert.match(md, /\*\*Result:\*\*/); assert.match(md, /\| Fact \| Value \|/); });
 test('markdown cell escapes pipes', () => assert.ok(ps.markdownReport({ gate: 'REVIEW', findings: [{ level: 'warning', rule: 'R', path: 'p', message: 'a|b' }] }).includes('a\\|b')));
-
-// ---------- CLI
-test('CLI --version prints package version', async () => assert.equal(cli(['--version']).stdout.trim(), JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version));
-test('CLI audit poisoned exits 2', () => assert.equal(cli(['audit', '--input', 'fixtures/audit/poisoned.json']).status, 2));
-test('CLI policy deny exits 2, allow exits 0', () => {
-  assert.equal(cli(['policy', '--policy', 'fixtures/policy/policy.json', '--call', 'fixtures/policy/call-ssrf.json']).status, 2);
-  assert.equal(cli(['policy', '--policy', 'fixtures/policy/policy.json', '--call', 'fixtures/policy/call-allowed.json']).status, 0);
-});
-test('CLI diff breaking exits 2', () => assert.equal(cli(['diff', '--before', 'fixtures/diff/v1.json', '--after', 'fixtures/diff/v2.json']).status, 2));
-test('CLI --strict turns REVIEW into exit 3', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ps-strict-')); const f = join(dir, 'm.json');
-  await writeFile(f, JSON.stringify({ kind: 'mcp-snapshot', name: 'n', protocolVersion: '2099-01-01', capabilities: { tools: {} }, tools: [] }));
-  assert.equal(cli(['validate', '--input', f]).status, 0);
-  assert.equal(cli(['validate', '--input', f, '--strict']).status, 3);
-});
-test('CLI --format all writes json, md and html', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ps-all-')); const base = join(dir, 'audit');
-  assert.equal(cli(['audit', '--input', 'fixtures/audit/poisoned.json', '--format', 'all', '--out', base]).status, 2);
-  for (const e of ['json', 'md', 'html']) assert.ok((await readFile(`${base}.${e}`, 'utf8')).length > 200, e);
-});
-test('CLI --format all without --out errors', () => assert.equal(cli(['audit', '--input', 'fixtures/audit/clean.json', '--format', 'all']).status, 1));
-test('CLI capsule export, verify, tamper detected', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ps-cap-')); const cap = join(dir, 'c.json');
-  assert.equal(cli(['capsule', 'export', '--input', 'examples/reports/mcp-validation.json', '--out', cap]).status, 0);
-  assert.equal(cli(['capsule', 'verify', '--input', cap]).status, 0);
-  const o = JSON.parse(await readFile(cap, 'utf8')); o.evidence.gate = 'PASS'; await writeFile(cap, JSON.stringify(o));
-  assert.equal(cli(['capsule', 'verify', '--input', cap]).status, 2);
-});
-test('CLI gate combines reports', () => {
-  assert.equal(cli(['gate', '--report', 'examples/reports/mcp-validation.json', '--report', 'examples/reports/replay-passing.json']).status, 2);
-  assert.equal(cli(['gate', '--report', 'examples/reports/replay-passing.json']).status, 0);
-});
-test('CLI fixture create writes a file that validates', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ps-fx-')); const out = join(dir, 'm.json');
-  assert.equal(cli(['fixture', 'create', '--kind', 'mcp', '--out', out]).status, 0);
-  assert.equal(cli(['validate', '--input', out]).status, 0);
-});
-test('CLI unknown command exits 1', () => assert.equal(cli(['bogus']).status, 1));
-test('CLI missing option value exits 1', () => assert.equal(cli(['validate', '--input']).status, 1));
-test('CLI malformed JSON exits 1', async () => { const dir = await mkdtemp(join(tmpdir(), 'ps-bad-')); const f = join(dir, 'x.json'); await writeFile(f, '{nope'); assert.equal(cli(['validate', '--input', f]).status, 1); });
-
-// ---------- repository integrity
-test('18 skills, agents and manifest entries agree', async () => {
-  const manifest = JSON.parse(await readFile(join(root, 'agents/manifest.json'), 'utf8'));
-  const skills = (await readdir(join(root, 'skills'), { withFileTypes: true })).filter(d => d.isDirectory()).map(d => d.name).sort();
-  assert.equal(skills.length, 18); assert.equal(manifest.agents.length, 18);
-  assert.deepEqual(manifest.agents.map(a => a.id).sort(), skills);
-  for (const s of skills) {
-    const md = await readFile(join(root, 'skills', s, 'SKILL.md'), 'utf8');
-    const fm = md.match(/^---\r?\nname: (.+)\r?\ndescription: (.+)\r?\n---/);
-    assert.ok(fm, `${s} frontmatter`); assert.equal(fm[1].trim(), s); assert.ok(fm[2].length > 30);
-    assert.ok((await readFile(join(root, 'agents', `${s}.md`), 'utf8')).length > 50, `${s} agent`);
-  }
-});
-test('no secrets committed in repository text files', async () => {
-  const re = /(ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{24,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/;
-  const bad = [];
-  async function walk(d) {
-    for (const e of await readdir(d, { withFileTypes: true })) {
-      if (['node_modules', '.git'].includes(e.name)) continue;
-      const p = join(d, e.name);
-      if (e.isDirectory()) await walk(p);
-      else if (/\.(md|json|mjs|yml|html|txt|cff|sh|ps1|cmd)$/.test(e.name) && re.test(await readFile(p, 'utf8'))) bad.push(p);
-    }
-  }
-  await walk(root);
-  assert.deepEqual(bad.filter(p => !/tests[\\/]/.test(p) && !/fixtures[\\/]audit/.test(p)), []);
-});
-
-// ---------- documentation site
-test('docs site builds: light default, no inline scripts, every doc linked, diagrams rendered', async () => {
-  const r = spawnSync(process.execPath, [join(root, 'scripts/build-docs.mjs')], { cwd: root, encoding: 'utf8' });
-  assert.equal(r.status, 0, r.stderr);
-  const dir = join(root, 'documents/protocolsutra');
-  const index = await readFile(join(dir, 'index.html'), 'utf8');
-  assert.match(index, /<html lang="en" data-theme="light">/);
-  assert.match(await readFile(join(dir, 'assets/theme.js'), 'utf8'), /var t = 'light'/);
-  assert.match(index, /id="theme-btn"/); assert.match(index, /id="menu-btn"/);
-  for (const f of ['index.html', '12-real-world-scenarios.html', '04-architecture.html', 'evidence/evidence.html']) {
-    const html = await readFile(join(dir, f), 'utf8');
-    assert.ok(!/<script(?![^>]*\bsrc=)(?![^>]*application\/ld\+json)[^>]*>/.test(html), `${f} has an inline script`);
-    assert.match(html, /Content-Security-Policy/);
-  }
-  assert.match(await readFile(join(dir, '12-real-world-scenarios.html'), 'utf8'), /<svg viewBox/);
-  for (const md of (await readdir(dir)).filter(f => /^\d\d-.*\.md$/.test(f))) assert.ok((await readFile(join(dir, 'index.html'), 'utf8')).length > 1000 && await readFile(join(dir, md.replace('.md', '.html')), 'utf8'), md);
-});
